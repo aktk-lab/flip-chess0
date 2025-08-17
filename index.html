@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Flip Chess（裏返し型チェス / A=通常 B=裏）</title>
+<style>
+:root{
+  --bg:#0b0f14; --card:#121821; --muted:#90a4b8; --text:#e9eef6; --btn:#1b2533;
+  --sqL:#e9d8a6; /* light sand */
+  --sqD:#1d4d4f; /* dark teal */
+  --sel:#ffd166; --accent:#6ca6ff;
+  --whitePiece:#ffd86b; /* gold */
+  --blackPiece:#6bd3ff; /* cyan */
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial}
+.wrap{display:flex;flex-direction:column;gap:12px;padding:16px}
+.controls{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.btn{background:var(--btn);color:var(--text);border:1px solid #26344a;border-radius:12px;padding:10px 12px;font-size:14px}
+.btn:active{transform:translateY(1px)}
+.boards{display:grid;grid-template-columns:1fr;gap:12px}
+@media(min-width:720px){.boards{grid-template-columns:1fr 1fr}}
+.card{background:var(--card);border:1px solid #1f2a3b;border-radius:16px;padding:12px}
+.cardhead{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
+.board{display:grid;grid-template-columns:repeat(8,1fr);border:2px solid #29364a;border-radius:10px;overflow:hidden;max-width:92vw;margin:0 auto;touch-action:manipulation}
+.sq{width:11.5vw;height:11.5vw;max-width:66px;max-height:66px;display:flex;align-items:center;justify-content:center;font-size:28px;user-select:none;position:relative}
+.light{background:var(--sqL)} .dark{background:var(--sqD)}
+.sq.sel{outline:3px solid var(--accent);outline-offset:-3px}
+.sq.legal::after{content:"";position:absolute;inset:6px;border:3px dashed var(--sel);border-radius:6px}
+.piece{filter:drop-shadow(0 1px 0 #0008) drop-shadow(0 2px 4px #0006)}
+.pW{color:var(--whitePiece)} .pB{color:var(--blackPiece)}
+.badge{font-size:12px;color:var(--muted)}
+.note{font-size:12px;color:#b9c6d6;line-height:1.5}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h2>Flip Chess（裏返し型チェス）</h2>
+    <div class="note">
+      <b>B盤の特殊移動：</b> R↔B 入替／N=ナイトライダー（同方向にL連続）／Q=Amazon（Q+N）／P=前1・前取り・横1（横は非捕獲）。Kは通常。<br>
+      どちらの盤でもK捕獲で終了。<b>「A⇄B転送」ON</b>で、選択した駒を同座標へ転送（空きマスのみ）。
+    </div>
+    <div class="controls">
+      <button id="aiBtn" class="btn">Vs ランダムAI：ON</button>
+      <button id="xferBtn" class="btn">A⇄B転送：OFF</button>
+      <button id="mirrorBtn" class="btn">A→B 複製</button>
+      <button id="resetBtn" class="btn">リセット</button>
+    </div>
+  </header>
+
+  <div class="boards">
+    <div class="card">
+      <div class="cardhead"><div>A（通常）</div><div class="badge">Standard</div></div>
+      <div id="boardA" class="board" aria-label="Board A"></div>
+    </div>
+    <div class="card">
+      <div class="cardhead"><div>B（裏）</div><div class="badge">Flip rules</div></div>
+      <div id="boardB" class="board" aria-label="Board B"></div>
+    </div>
+  </div>
+  <div class="card"><div id="status">White to move</div></div>
+</div>
+
+<script>
+/* ======= 基本ユーティリティ ======= */
+const GL={wK:'♔',wQ:'♕',wR:'♖',wB:'♗',wN:'♘',wP:'♙',bK:'♚',bQ:'♛',bR:'♜',bB:'♝',bN:'♞',bP:'♟'};
+const in8=(r,c)=>r>=0&&r<8&&c>=0&&c<8;
+const empty8=()=>Array.from({length:8},()=>Array(8).fill(null));
+const clone8=b=>b.map(r=>r.slice());
+const glyph=p=>GL[p.color+p.type];
+const sideClass=p=>p.color==='w'?'pW':'pB';
+
+function startPosition(){
+  const A=empty8(), B=empty8();
+  const back=['R','N','B','Q','K','B','N','R'];
+  for(let c=0;c<8;c++){ A[6][c]={color:'w',type:'P'}; A[1][c]={color:'b',type:'P'}; }
+  for(let c=0;c<8;c++){ A[7][c]={color:'w',type:back[c]}; A[0][c]={color:'b',type:back[c]}; }
+  return {A,B};
+}
+
+/* ======= 移動生成 ======= */
+function rays(board,r,c,dirs,side){
+  const out=[];
+  for(const [dr,dc] of dirs){
+    let nr=r+dr, nc=c+dc;
+    while(in8(nr,nc)){
+      const t=board[nr][nc];
+      if(!t) out.push([nr,nc]);
+      else { if(t.color!==side) out.push([nr,nc]); break; }
+      nr+=dr; nc+=dc;
+    }
+  }
+  return out;
+}
+function steps(board,r,c,ds,side){
+  const out=[];
+  for(const [dr,dc] of ds){
+    const nr=r+dr, nc=c+dc;
+    if(!in8(nr,nc)) continue;
+    const t=board[nr][nc];
+    if(!t || t.color!==side) out.push([nr,nc]);
+  }
+  return out;
+}
+function pawnA(board,r,c,side){ // 通常ポーン
+  const out=[]; const dir=side==='w'?-1:1; const f=r+dir;
+  if(in8(f,c) && !board[f][c]) out.push([f,c]);
+  // 斜め取り
+  for(const dc of [-1,1]){
+    const nr=r+dir, nc=c+dc;
+    if(!in8(nr,nc)) continue;
+    const t=board[nr][nc];
+    if(t && t.color!==side) out.push([nr,nc]);
+  }
+  return out;
+}
+function pawnB(board,r,c,side){ // 裏：前1（非捕獲）＋前取り（直前方）＋横1（非捕獲）
+  const out=[]; const dir=side==='w'?-1:1; const f=r+dir;
+  // 前進1（非捕獲）
+  if(in8(f,c) && !board[f][c]) out.push([f,c]);
+  // 前取り（直前方に敵がいる場合）
+  if(in8(f,c) && board[f][c] && board[f][c].color!==side) out.push([f,c]);
+  // 横1（非捕獲）
+  for(const dc of [-1,1]){
+    const nr=r, nc=c+dc;
+    if(in8(nr,nc) && !board[nr][nc]) out.push([nr,nc]);
+  }
+  return out;
+}
+function knightStandard(board,r,c,side){
+  return steps(board,r,c,[[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]],side);
+}
+function knightRider(board,r,c,side){ // 同方向にLを連続
+  const out=[]; const deltas=[[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+  for(const [dr,dc] of deltas){
+    let nr=r+dr, nc=c+dc;
+    while(in8(nr,nc)){
+      const t=board[nr][nc];
+      if(!t) out.push([nr,nc]);
+      else { if(t.color!==side) out.push([nr,nc]); break; }
+      nr+=dr; nc+=dc;
+    }
+  }
+  return out;
+}
+function queenStandard(board,r,c,side){
+  return rays(board,r,c,[[-1,-1],[-1,1],[1,-1],[1,1],[-1,0],[1,0],[0,-1],[0,1]],side);
+}
+function amazon(board,r,c,side){ // Q + N
+  const q=queenStandard(board,r,c,side);
+  const n=knightStandard(board,r,c,side);
+  return q.concat(n);
+}
+function legalMoves(board, r, c, isB){
+  const p=board[r][c]; if(!p) return [];
+  switch(p.type){
+    case 'P': return isB? pawnB(board,r,c,p.color) : pawnA(board,r,c,p.color);
+    case 'N': return isB? knightRider(board,r,c,p.color) : knightStandard(board,r,c,p.color);
+    case 'B': return isB? rays(board,r,c,[[-1,0],[1,0],[0,-1],[0,1]],p.color)
+                        : rays(board,r,c,[[-1,-1],[-1,1],[1,-1],[1,1]],p.color);
+    case 'R': return isB? rays(board,r,c,[[-1,-1],[-1,1],[1,-1],[1,1]],p.color)
+                        : rays(board,r,c,[[-1,0],[1,0],[0,-1],[0,1]],p.color);
+    case 'Q': return isB? amazon(board,r,c,p.color) : queenStandard(board,r,c,p.color);
+    case 'K': return steps(board,r,c,[[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]],p.color);
+  }
+  return [];
+}
+function promoteIfNeeded(piece, r){
+  if(piece.type!=='P') return piece;
+  if(piece.color==='w' && r===0) return {color:'w', type:'Q'};
+  if(piece.color==='b' && r===7) return {color:'b', type:'Q'};
+  return piece;
+}
+
+/* ======= ゲーム状態 ======= */
+const boardAEl=document.getElementById('boardA');
+const boardBEl=document.getElementById('boardB');
+const statusEl=document.getElementById('status');
+const aiBtn=document.getElementById('aiBtn');
+const xferBtn=document.getElementById('xferBtn');
+const mirrorBtn=document.getElementById('mirrorBtn');
+const resetBtn=document.getElementById('resetBtn');
+
+let G=startPosition();
+let turn='w';
+let selected=null; // {which:'A'|'B', r,c}
+let moves=[];
+let winner=null;
+let vsAI=true;
+let transferMode=false;
+
+/* ======= UIイベント ======= */
+aiBtn.onclick=()=>{ vsAI=!vsAI; aiBtn.textContent='Vs ランダムAI：'+(vsAI?'ON':'OFF'); };
+xferBtn.onclick=()=>{ transferMode=!transferMode; xferBtn.textContent='A⇄B転送：'+(transferMode?'ON':'OFF'); };
+mirrorBtn.onclick=()=>{ G.B=clone8(G.A); draw(); };
+resetBtn.onclick=()=>{ G=startPosition(); turn='w'; selected=null; moves=[]; winner=null; draw(); };
+
+/* ======= 勝敗判定（どちらの盤でもKが取られたら終わり） ======= */
+function winCheck(){
+  let wk=false,bk=false;
+  ['A','B'].forEach(which=>{
+    const B=G[which];
+    for(let r=0;r<8;r++)for(let c=0;c<8;c++){
+      const p=B[r][c];
+      if(p?.type==='K'){ if(p.color==='w') wk=true; else bk=true; }
+    }
+  });
+  if(!wk) return 'Black';
+  if(!bk) return 'White';
+  return null;
+}
+
+/* ======= 描画 ======= */
+function draw(){
+  statusEl.textContent = winner ? (winner+' wins!') : ((turn==='w'?'White':'Black')+' to move');
+  drawBoard(boardAEl,'A',false);
+  drawBoard(boardBEl,'B',true);
+}
+function drawBoard(root, which, isB){
+  root.innerHTML='';
+  const B=G[which];
+  for(let r=0;r<8;r++){
+    for(let c=0;c<8;c++){
+      const btn=document.createElement('button');
+      btn.className='sq '+(((r+c)%2)?'dark':'light');
+      const p=B[r][c];
+      if(p){
+        const span=document.createElement('span');
+        span.textContent=glyph(p);
+        span.className='piece '+(p.color==='w'?'pW':'pB');
+        btn.appendChild(span);
+      }
+      if(selected && selected.which===which && selected.r===r && selected.c===c) btn.classList.add('sel');
+      if(selected && selected.which===which && moves.some(([rr,cc])=>rr===r&&cc===c)) btn.classList.add('legal');
+      btn.onclick=()=>tap(which,r,c,isB);
+      root.appendChild(btn);
+    }
+  }
+}
+
+/* ======= タップ処理 ======= */
+function tap(which,r,c,isB){
+  if(winner) return;
+  const B=G[which];
+  const p=B[r][c];
+
+  // 転送モード：同座標が空ならA⇄B移動
+  if(transferMode){
+    if(p && p.color===turn){
+      const other = which==='A' ? 'B' : 'A';
+      if(!G[other][r][c]){
+        G[other][r][c]=p; B[r][c]=null;
+        endTurn();
+      }else{
+        // 転送できない（埋まってる）
+        selected=null; moves=[]; draw();
+      }
+      return;
+    }
+  }
+
+  // 未選択 → 自駒を選択
+  if(!selected){
+    if(p && p.color===turn){
+      selected={which,r,c};
+      moves=legalMoves(B,r,c,isB);
+      draw();
+    }
+    return;
+  }
+
+  // 既選択 → 同盤内で合法手か？
+  const ok = (selected.which===which) && moves.some(([rr,cc])=>rr===r&&cc===c);
+  if(ok){
+    const [sr,sc]=[selected.r,selected.c];
+    const moving=B[sr][sc];
+    const cap=B[r][c];
+
+    B[r][c]=promoteIfNeeded(moving, r);
+    B[sr][sc]=null;
+
+    // K捕獲なら決着
+    if(cap?.type==='K'){
+      G[which]=B; winner = (turn==='w'?'White':'Black'); draw(); return;
+    }
+    G[which]=B;
+    endTurn();
+  } else if(p && p.color===turn && which===selected.which){
+    // 選び直し
+    selected={which,r,c}; moves=legalMoves(B,r,c,isB); draw();
+  } else {
+    // キャンセル
+    selected=null; moves=[]; draw();
+  }
+}
+
+/* ======= ターン終了 & AI ======= */
+function endTurn(){
+  selected=null; moves=[];
+  turn = (turn==='w' ? 'b' : 'w');
+  winner = winCheck();
+  draw();
+  maybeAI();
+}
+function allMoves(color){
+  const out=[];
+  for(const which of ['A','B']){
+    const isB=(which==='B');
+    const B=G[which];
+    for(let r=0;r<8;r++)for(let c=0;c<8;c++){
+      const p=B[r][c];
+      if(p && p.color===color){
+        const ms=legalMoves(B,r,c,isB);
+        for(const [nr,nc] of ms) out.push({which,from:[r,c],to:[nr,nc]});
+      }
+    }
+  }
+  return out;
+}
+function maybeAI(){
+  if(!vsAI || winner || turn!=='b') return;
+  setTimeout(()=>{
+    const ms=allMoves('b');
+    if(!ms.length){ winner='White'; draw(); return; }
+    const m = ms[Math.random()*ms.length|0];
+    const B=G[m.which];
+    const p=B[m.from[0]][m.from[1]];
+    const cap=B[m.to[0]][m.to[1]];
+    B[m.to[0]][m.to[1]] = promoteIfNeeded(p, m.to[0]);
+    B[m.from[0]][m.from[1]] = null;
+    if(cap?.type==='K'){ winner='Black'; draw(); return; }
+    G[m.which]=B; turn='w'; draw();
+  }, 220);
+}
+
+/* 初期描画 */
+draw();
+</script>
+</body>
+</html>
